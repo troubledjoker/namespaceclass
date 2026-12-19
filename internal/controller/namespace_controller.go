@@ -57,20 +57,20 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	const namespaceClassKey = "namespaceclass.akuity.io/name"
 	className, ok := ns.Labels[namespaceClassKey]
 	if !ok {
-		log.Info("Namespace has no class label", "namespace", ns.Name)
+		log.Info("Namespace has no class label")
 		return ctrl.Result{}, nil
 	}
 
 	var nsc namespaceclassv1alpha1.NamespaceClass
 	if err := r.Get(ctx, client.ObjectKey{Name: className}, &nsc); err != nil {
 		if apierrors.IsNotFound(err) {
-			log.Info("NamespaceClass not found", "namespace", ns.Name, "class", className)
+			log.Info("NamespaceClass not found", "class", className)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
 
-	log.Info("Found NamespaceClass", "namespace", ns.Name, "class", className, "resources", len(nsc.Spec.Resources))
+	log.Info("Found NamespaceClass", "class", className, "resources", len(nsc.Spec.Resources))
 
 	return ctrl.Result{}, nil
 }
