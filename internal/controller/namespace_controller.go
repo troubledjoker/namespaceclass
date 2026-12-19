@@ -19,7 +19,9 @@ package controller
 import (
 	"context"
 
+	namespaceclassv1alpha1 "github.com/haimschlesinger/namespaceclass/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,9 +48,29 @@ type NamespaceReconciler struct {
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.25.0/pkg/reconcile
 func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	log := logf.FromContext(ctx)
 
-	// TODO(user): your logic here
+	var ns corev1.Namespace
+	if err := r.Get(ctx, req.NamespacedName, &ns); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	const namespaceClassKey = "namespaceclass.akuity.io/name"
+	className, ok := ns.Labels[namespaceClassKey]
+	if !ok {
+		log.Info("Namespace has no class label", "namespace", ns.Name)
+		return ctrl.Result{}, nil
+	}
+
+	var nsc namespaceclassv1alpha1.NamespaceClass
+	if err := r.Get(ctx, client.ObjectKey{Name: className}, &nsc); err != nil {
+		if apierrors.IsNotFound(err) {
+			log.Info("NamespaceClass not found", "namespace", ns.Name, "class", className)
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	log.Info("Found NamespaceClass", "namespace", ns.Name, "class", className, "resources", len(nsc.Spec.Resources))
 
 	return ctrl.Result{}, nil
 }
