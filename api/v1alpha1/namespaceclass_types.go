@@ -21,6 +21,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// NamespaceClassLabel is the label on a Namespace that names its NamespaceClass.
+const NamespaceClassLabel = "namespaceclass.akuity.io/name"
+
 // ResourceTemplate describes one Kubernetes object that the controller creates
 // in every Namespace of this class.
 type ResourceTemplate struct {
