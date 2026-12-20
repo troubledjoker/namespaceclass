@@ -66,7 +66,7 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	var templates []namespaceclassv1alpha1.ResourceTemplate
 	className, ok := ns.Labels[namespaceclassv1alpha1.NamespaceClassLabel]
 	if !ok {
-		log.Info("Namespace has no class label, removing managed resources")
+		log.V(1).Info("Namespace has no class label")
 	} else {
 		var nsc namespaceclassv1alpha1.NamespaceClass
 		if err := r.Get(ctx, client.ObjectKey{Name: className}, &nsc); err != nil {
