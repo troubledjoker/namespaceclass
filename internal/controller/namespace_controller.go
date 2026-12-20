@@ -18,10 +18,12 @@ package controller
 
 import (
 	"context"
+	"errors"
 
 	namespaceclassv1alpha1 "github.com/haimschlesinger/namespaceclass/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -72,6 +74,31 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	log.Info("Found NamespaceClass", "class", className, "resources", len(nsc.Spec.Resources))
 
+	var errs []error
+	for i, item := range nsc.Spec.Resources {
+		obj := &unstructured.Unstructured{}
+		if err := obj.UnmarshalJSON(item.Template.Raw); err != nil {
+			log.Error(err, "Failed to parse resource template", "index", i)
+			errs = append(errs, err)
+			continue
+		}
+
+		log.Info("Parsed template", "object", obj.Object)
+		obj.SetNamespace(ns.Name)
+		if err := r.Create(ctx, obj); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				log.Info("Resource already exists", "kind", obj.GetKind(), "resource", obj.GetName())
+				continue
+			}
+			log.Error(err, "Failed to create resource", "kind", obj.GetKind(), "resource", obj.GetName())
+			errs = append(errs, err)
+			continue
+		}
+		log.Info("Created resource", "kind", obj.GetKind(), "resource", obj.GetName())
+	}
+	if len(errs) > 0 {
+		return ctrl.Result{}, errors.Join(errs...)
+	}
 	return ctrl.Result{}, nil
 }
 
