@@ -7,6 +7,10 @@ resources:
 - service_account.yaml
 - role.yaml
 - role_binding.yaml
+# Permissions for the resources created from NamespaceClass templates
+# (an aggregated, admin-extensible allowlist).
+- managed_resources_role.yaml
+- managed_resources_role_binding.yaml
 - leader_election_role.yaml
 - leader_election_role_binding.yaml
 # The following RBAC configurations are used to protect

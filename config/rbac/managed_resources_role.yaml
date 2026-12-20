@@ -1,0 +1,52 @@
+# Permissions for the resources the controller creates from NamespaceClass
+# templates.
+#
+# managed-resources-role is an aggregated ClusterRole: Kubernetes fills its
+# rules from every ClusterRole labeled
+#   namespaceclass.akuity.io/aggregate-to-controller: "true"
+# The controller is bound to it (see managed_resources_role_binding.yaml).
+#
+# managed-resources-base-role is the default allowlist. To let classes create
+# another kind, a cluster admin adds a ClusterRole with the label above, e.g.:
+#
+#   apiVersion: rbac.authorization.k8s.io/v1
+#   kind: ClusterRole
+#   metadata:
+#     name: namespaceclass-certificates
+#     labels:
+#       namespaceclass.akuity.io/aggregate-to-controller: "true"
+#   rules:
+#   - apiGroups: ["cert-manager.io"]
+#     resources: ["certificates"]
+#     verbs: ["get", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: akuity
+    app.kubernetes.io/managed-by: kustomize
+  name: managed-resources-role
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      namespaceclass.akuity.io/aggregate-to-controller: "true"
+rules: [] # filled in automatically by the aggregation controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: akuity
+    app.kubernetes.io/managed-by: kustomize
+    namespaceclass.akuity.io/aggregate-to-controller: "true"
+  name: managed-resources-base-role
+rules:
+# get: prune checks the managed-by label. create + patch: Server-Side Apply.
+# delete: prune.
+- apiGroups: [""]
+  resources: ["serviceaccounts", "configmaps", "resourcequotas", "limitranges"]
+  verbs: ["get", "create", "patch", "delete"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["get", "create", "patch", "delete"]

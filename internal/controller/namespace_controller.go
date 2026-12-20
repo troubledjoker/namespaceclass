@@ -42,9 +42,10 @@ type NamespaceReconciler struct {
 	Recorder recorder.EventRecorder
 }
 
-// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=core,resources=namespaces/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=core,resources=namespaces/finalizers,verbs=update
+// Namespaces: watch them, and patch the inventory annotation.
+// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;patch
+// Permissions for the resources created from templates are not set here: they
+// come from the aggregated ClusterRole in config/rbac/managed_resources_role.yaml.
 // +kubebuilder:rbac:groups=namespaceclass.akuity.io,resources=namespaceclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
