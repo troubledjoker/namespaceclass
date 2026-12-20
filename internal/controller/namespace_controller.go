@@ -53,29 +53,40 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, &ns); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	currentInventory, err := readInventory(&ns)
+	if err != nil {
+		log.Error(err, "Failed to read inventory, skipping prune")
+	}
+
+	var templates []namespaceclassv1alpha1.ResourceTemplate
 	className, ok := ns.Labels[namespaceclassv1alpha1.NamespaceClassLabel]
 	if !ok {
-		log.Info("Namespace has no class label")
-		return ctrl.Result{}, nil
-	}
-
-	var nsc namespaceclassv1alpha1.NamespaceClass
-	if err := r.Get(ctx, client.ObjectKey{Name: className}, &nsc); err != nil {
-		if apierrors.IsNotFound(err) {
+		log.Info("Namespace has no class label, removing managed resources")
+	} else {
+		var nsc namespaceclassv1alpha1.NamespaceClass
+		if err := r.Get(ctx, client.ObjectKey{Name: className}, &nsc); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, err
+			}
 			log.Info("NamespaceClass not found", "class", className)
-			return ctrl.Result{}, nil
+		} else {
+			log.Info("Found NamespaceClass", "class", className, "resources", len(nsc.Spec.Resources))
+			templates = nsc.Spec.Resources
 		}
-		return ctrl.Result{}, err
 	}
 
-	log.Info("Found NamespaceClass", "class", className, "resources", len(nsc.Spec.Resources))
+	desiredInventory := make([]inventoryEntry, 0)
 
+	keep := make(map[string]bool)
+
+	canPrune := true
 	var errs []error
-	for i, item := range nsc.Spec.Resources {
+	for i, item := range templates {
 		obj := &unstructured.Unstructured{}
 		if err := obj.UnmarshalJSON(item.Template.Raw); err != nil {
 			log.Error(err, "Failed to parse resource template", "index", i)
 			errs = append(errs, err)
+			canPrune = false
 			continue
 		}
 
@@ -88,6 +99,15 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		labels[managedByLabel] = fieldOwner
 		obj.SetLabels(labels)
 
+		entry := inventoryEntry{
+			APIVersion: obj.GetAPIVersion(),
+			Kind:       obj.GetKind(),
+			Name:       obj.GetName(),
+		}
+
+		desiredInventory = append(desiredInventory, entry)
+		keep[entry.key()] = true
+
 		if err := r.Apply(ctx,
 			client.ApplyConfigurationFromUnstructured(obj),
 			client.FieldOwner(fieldOwner),
@@ -99,6 +119,55 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 		log.Info("Applied resource", "kind", obj.GetKind(), "resource", obj.GetName())
 	}
+
+	for _, item := range currentInventory {
+		if keep[item.key()] {
+			continue
+		}
+		if !canPrune {
+			desiredInventory = append(desiredInventory, item)
+			continue
+		}
+
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion(item.APIVersion)
+		u.SetKind(item.Kind)
+
+		if err := r.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: item.Name}, u); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			log.Error(err, "Failed to get resource", "kind", item.Kind, "resource", item.Name)
+			errs = append(errs, err)
+			desiredInventory = append(desiredInventory, item)
+			continue
+		}
+
+		if u.GetLabels()[managedByLabel] != fieldOwner {
+			continue
+		}
+
+		if err := r.Delete(ctx, u); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			log.Error(err, "Failed to delete resource", "kind", item.Kind, "resource", item.Name)
+			errs = append(errs, err)
+			desiredInventory = append(desiredInventory, item)
+			continue
+		}
+		log.Info("Deleted resource", "kind", item.Kind, "resource", item.Name)
+	}
+
+	patched := ns.DeepCopy()
+	if err := writeInventory(patched, desiredInventory); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if err := r.Patch(ctx, patched, client.MergeFrom(&ns)); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	if len(errs) > 0 {
 		return ctrl.Result{}, errors.Join(errs...)
 	}

@@ -53,6 +53,10 @@ func readInventory(ns *corev1.Namespace) ([]inventoryEntry, error) {
 // writeInventory stores the inventory on the Namespace object in memory.
 // The caller must still update the Namespace in the cluster.
 func writeInventory(ns *corev1.Namespace, entries []inventoryEntry) error {
+	if len(entries) == 0 {
+		delete(ns.Annotations, inventoryAnnotation)
+		return nil
+	}
 	data, err := json.Marshal(entries)
 	if err != nil {
 		return err
