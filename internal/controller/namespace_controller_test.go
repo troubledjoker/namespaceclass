@@ -45,6 +45,13 @@ func uniqueName(prefix string) string {
 
 // --- Templates -----------------------------------------------------------
 
+// Field names shared by every template.
+const (
+	fieldAPIVersion = "apiVersion"
+	fieldKind       = "kind"
+	fieldMetadata   = "metadata"
+)
+
 // template turns a map into a NamespaceClass resource template.
 func template(obj map[string]any) namespaceclassv1alpha1.ResourceTemplate {
 	raw, err := json.Marshal(obj)
@@ -54,18 +61,18 @@ func template(obj map[string]any) namespaceclassv1alpha1.ResourceTemplate {
 
 func serviceAccountTemplate(name string) namespaceclassv1alpha1.ResourceTemplate {
 	return template(map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ServiceAccount",
-		"metadata":   map[string]any{"name": name},
+		fieldAPIVersion: "v1",
+		fieldKind:       "ServiceAccount",
+		fieldMetadata:   map[string]any{"name": name},
 	})
 }
 
 // networkPolicyTemplate allows ingress on a single port.
 func networkPolicyTemplate(name string, port int) namespaceclassv1alpha1.ResourceTemplate {
 	return template(map[string]any{
-		"apiVersion": "networking.k8s.io/v1",
-		"kind":       "NetworkPolicy",
-		"metadata":   map[string]any{"name": name},
+		fieldAPIVersion: "networking.k8s.io/v1",
+		fieldKind:       "NetworkPolicy",
+		fieldMetadata:   map[string]any{"name": name},
 		"spec": map[string]any{
 			"podSelector": map[string]any{},
 			"policyTypes": []string{"Ingress"},
@@ -339,9 +346,9 @@ var _ = Describe("Namespace Controller", func() {
 		valid := uniqueName("valid")
 		createClass(broken,
 			template(map[string]any{
-				"apiVersion": "v1",
-				"kind":       "NotARealKind",
-				"metadata":   map[string]any{"name": "oops"},
+				fieldAPIVersion: "v1",
+				fieldKind:       "NotARealKind",
+				fieldMetadata:   map[string]any{"name": "oops"},
 			}),
 			serviceAccountTemplate("ci-bot"))
 		createClass(valid, serviceAccountTemplate("ci-bot"))
