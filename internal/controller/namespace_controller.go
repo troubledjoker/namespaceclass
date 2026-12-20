@@ -44,15 +44,8 @@ type NamespaceReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=namespaces/finalizers,verbs=update
 // +kubebuilder:rbac:groups=namespaceclass.akuity.io,resources=namespaceclasses,verbs=get;list;watch
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the Namespace object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.25.0/pkg/reconcile
+// Reconcile makes a Namespace's resources match its NamespaceClass: it applies
+// every template of the class into the Namespace.
 func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -86,18 +79,25 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			continue
 		}
 
-		log.Info("Parsed template", "object", obj.Object)
+		log.V(1).Info("Parsed template", "kind", obj.GetKind(), "resource", obj.GetName())
 		obj.SetNamespace(ns.Name)
-		if err := r.Create(ctx, obj); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				log.Info("Resource already exists", "kind", obj.GetKind(), "resource", obj.GetName())
-				continue
-			}
-			log.Error(err, "Failed to create resource", "kind", obj.GetKind(), "resource", obj.GetName())
+		labels := obj.GetLabels()
+		if labels == nil {
+			labels = make(map[string]string)
+		}
+		labels[managedByLabel] = fieldOwner
+		obj.SetLabels(labels)
+
+		if err := r.Apply(ctx,
+			client.ApplyConfigurationFromUnstructured(obj),
+			client.FieldOwner(fieldOwner),
+			client.ForceOwnership,
+		); err != nil {
+			log.Error(err, "Failed to apply resource", "kind", obj.GetKind(), "resource", obj.GetName())
 			errs = append(errs, err)
 			continue
 		}
-		log.Info("Created resource", "kind", obj.GetKind(), "resource", obj.GetName())
+		log.Info("Applied resource", "kind", obj.GetKind(), "resource", obj.GetName())
 	}
 	if len(errs) > 0 {
 		return ctrl.Result{}, errors.Join(errs...)
@@ -105,6 +105,8 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, nil
 }
 
+// namespacesForClass maps a NamespaceClass to reconcile requests for every
+// Namespace labeled with that class, so a class change re-syncs its namespaces.
 func (r *NamespaceReconciler) namespacesForClass(ctx context.Context, obj client.Object) []reconcile.Request {
 	log := logf.FromContext(ctx)
 	var list corev1.NamespaceList
