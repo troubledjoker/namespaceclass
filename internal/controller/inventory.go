@@ -17,7 +17,7 @@ const managedByLabel = "namespaceclass.akuity.io/managed-by"
 
 // fieldOwner is the Server-Side Apply field manager name, also used as the
 // value of managedByLabel.
-const fieldOwner = "namespaceclass-controller"
+const FieldOwner = "namespaceclass-controller"
 
 // inventoryEntry identifies one object the controller created in a Namespace.
 type inventoryEntry struct {

@@ -23,6 +23,7 @@ import (
 	namespaceclassv1alpha1 "github.com/haimschlesinger/namespaceclass/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -31,18 +32,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 )
 
 // NamespaceReconciler reconciles a Namespace object
 type NamespaceReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme   *runtime.Scheme
+	Recorder recorder.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=namespaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core,resources=namespaces/finalizers,verbs=update
 // +kubebuilder:rbac:groups=namespaceclass.akuity.io,resources=namespaceclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile makes a Namespace's resources match its NamespaceClass: it applies
 // every template of the class into the Namespace.
@@ -69,6 +73,8 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				return ctrl.Result{}, err
 			}
 			log.Info("NamespaceClass not found", "class", className)
+			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "ClassNotFound", "Reconcile",
+				"NamespaceClass %q not found, removing managed resources", className)
 		} else {
 			log.Info("Found NamespaceClass", "class", className, "resources", len(nsc.Spec.Resources))
 			templates = nsc.Spec.Resources
@@ -85,6 +91,8 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		obj := &unstructured.Unstructured{}
 		if err := obj.UnmarshalJSON(item.Template.Raw); err != nil {
 			log.Error(err, "Failed to parse resource template", "index", i)
+			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "InvalidTemplate", "Parse",
+				"NamespaceClass %q template %d is invalid, skipping prune: %v", className, i, err)
 			errs = append(errs, err)
 			canPrune = false
 			continue
@@ -96,7 +104,7 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if labels == nil {
 			labels = make(map[string]string)
 		}
-		labels[managedByLabel] = fieldOwner
+		labels[managedByLabel] = FieldOwner
 		obj.SetLabels(labels)
 
 		entry := inventoryEntry{
@@ -110,10 +118,12 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 		if err := r.Apply(ctx,
 			client.ApplyConfigurationFromUnstructured(obj),
-			client.FieldOwner(fieldOwner),
+			client.FieldOwner(FieldOwner),
 			client.ForceOwnership,
 		); err != nil {
 			log.Error(err, "Failed to apply resource", "kind", obj.GetKind(), "resource", obj.GetName())
+			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "ApplyFailed", "Apply",
+				"Failed to apply %s/%s: %v", obj.GetKind(), obj.GetName(), err)
 			errs = append(errs, err)
 			continue
 		}
@@ -134,16 +144,20 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		u.SetKind(item.Kind)
 
 		if err := r.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: item.Name}, u); err != nil {
-			if apierrors.IsNotFound(err) {
+			// NotFound: the object is gone. NoMatch: its kind no longer exists
+			// (e.g. a typo or a removed CRD), so no such object can exist.
+			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 				continue
 			}
 			log.Error(err, "Failed to get resource", "kind", item.Kind, "resource", item.Name)
+			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "PruneFailed", "Delete",
+				"Failed to get %s/%s for pruning: %v", item.Kind, item.Name, err)
 			errs = append(errs, err)
 			desiredInventory = append(desiredInventory, item)
 			continue
 		}
 
-		if u.GetLabels()[managedByLabel] != fieldOwner {
+		if u.GetLabels()[managedByLabel] != FieldOwner {
 			continue
 		}
 
@@ -152,11 +166,15 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 				continue
 			}
 			log.Error(err, "Failed to delete resource", "kind", item.Kind, "resource", item.Name)
+			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "PruneFailed", "Delete",
+				"Failed to delete %s/%s: %v", item.Kind, item.Name, err)
 			errs = append(errs, err)
 			desiredInventory = append(desiredInventory, item)
 			continue
 		}
 		log.Info("Deleted resource", "kind", item.Kind, "resource", item.Name)
+		r.Recorder.Eventf(&ns, nil, corev1.EventTypeNormal, "Pruned", "Delete",
+			"Deleted %s/%s, no longer in NamespaceClass", item.Kind, item.Name)
 	}
 
 	patched := ns.DeepCopy()
