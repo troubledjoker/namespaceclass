@@ -83,6 +83,8 @@ kubectl get events -n default --field-selector involvedObject.name=web-portal
 
 ## How it works
 
+![NamespaceClass high-level design](docs/architecture.png)
+
 One controller watches **Namespaces** and **NamespaceClasses**. A change to a class
 re-queues every namespace labeled with it. Each reconcile of a namespace:
 
