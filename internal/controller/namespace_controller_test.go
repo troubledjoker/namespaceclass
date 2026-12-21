@@ -50,6 +50,7 @@ const (
 	fieldAPIVersion = "apiVersion"
 	fieldKind       = "kind"
 	fieldMetadata   = "metadata"
+	fieldName       = "name"
 )
 
 // template turns a map into a NamespaceClass resource template.
@@ -63,7 +64,7 @@ func serviceAccountTemplate(name string) namespaceclassv1alpha1.ResourceTemplate
 	return template(map[string]any{
 		fieldAPIVersion: "v1",
 		fieldKind:       "ServiceAccount",
-		fieldMetadata:   map[string]any{"name": name},
+		fieldMetadata:   map[string]any{fieldName: name},
 	})
 }
 
@@ -72,7 +73,7 @@ func networkPolicyTemplate(name string, port int) namespaceclassv1alpha1.Resourc
 	return template(map[string]any{
 		fieldAPIVersion: "networking.k8s.io/v1",
 		fieldKind:       "NetworkPolicy",
-		fieldMetadata:   map[string]any{"name": name},
+		fieldMetadata:   map[string]any{fieldName: name},
 		"spec": map[string]any{
 			"podSelector": map[string]any{},
 			"policyTypes": []string{"Ingress"},
@@ -348,7 +349,7 @@ var _ = Describe("Namespace Controller", func() {
 			template(map[string]any{
 				fieldAPIVersion: "v1",
 				fieldKind:       "NotARealKind",
-				fieldMetadata:   map[string]any{"name": "oops"},
+				fieldMetadata:   map[string]any{fieldName: "oops"},
 			}),
 			serviceAccountTemplate("ci-bot"))
 		createClass(valid, serviceAccountTemplate("ci-bot"))
