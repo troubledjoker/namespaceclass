@@ -54,59 +54,37 @@ type NamespaceReconciler struct {
 func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	var ns corev1.Namespace
-	if err := r.Get(ctx, req.NamespacedName, &ns); err != nil {
+	var ns *corev1.Namespace
+	if err := r.Get(ctx, req.NamespacedName, ns); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	currentInventory, err := readInventory(&ns)
+
+	currentInventory, err := readInventory(ns)
 	if err != nil {
 		log.Error(err, "Failed to read inventory, skipping prune")
 	}
 
-	var templates []namespaceclassv1alpha1.ResourceTemplate
-	className, ok := ns.Labels[namespaceclassv1alpha1.NamespaceClassLabel]
-	if !ok {
-		log.V(1).Info("Namespace has no class label")
-	} else {
-		var nsc namespaceclassv1alpha1.NamespaceClass
-		if err := r.Get(ctx, client.ObjectKey{Name: className}, &nsc); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, err
-			}
-			log.Info("NamespaceClass not found", "class", className)
-			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "ClassNotFound", "Reconcile",
-				"NamespaceClass %q not found, removing managed resources", className)
-		} else {
-			log.Info("Found NamespaceClass", "class", className, "resources", len(nsc.Spec.Resources))
-			templates = nsc.Spec.Resources
-		}
-	}
-
+	var errs []error
+	canPrune := true
 	desiredInventory := make([]inventoryEntry, 0)
-
 	keep := make(map[string]bool)
 
-	canPrune := true
-	var errs []error
+	templates, err := r.namespaceClassTemplates(ctx, ns)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	for i, item := range templates {
-		obj := &unstructured.Unstructured{}
-		if err := obj.UnmarshalJSON(item.Template.Raw); err != nil {
+		obj, err := buildObject(ns, item)
+		if err != nil {
 			log.Error(err, "Failed to parse resource template", "index", i)
-			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "InvalidTemplate", "Parse",
-				"NamespaceClass %q template %d is invalid, skipping prune: %v", className, i, err)
+			r.Recorder.Eventf(ns, nil, corev1.EventTypeWarning, "InvalidTemplate", "Parse",
+				"NamespaceClass %q template %d is invalid, skipping prune: %v", ns.Labels[namespaceclassv1alpha1.NamespaceClassLabel], i, err)
 			errs = append(errs, err)
 			canPrune = false
 			continue
 		}
-
 		log.V(1).Info("Parsed template", "kind", obj.GetKind(), "resource", obj.GetName())
-		obj.SetNamespace(ns.Name)
-		labels := obj.GetLabels()
-		if labels == nil {
-			labels = make(map[string]string)
-		}
-		labels[managedByLabel] = FieldOwner
-		obj.SetLabels(labels)
 
 		entry := inventoryEntry{
 			APIVersion: obj.GetAPIVersion(),
@@ -123,7 +101,7 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			client.ForceOwnership,
 		); err != nil {
 			log.Error(err, "Failed to apply resource", "kind", obj.GetKind(), "resource", obj.GetName())
-			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "ApplyFailed", "Apply",
+			r.Recorder.Eventf(ns, nil, corev1.EventTypeWarning, "ApplyFailed", "Apply",
 				"Failed to apply %s/%s: %v", obj.GetKind(), obj.GetName(), err)
 			errs = append(errs, err)
 			continue
@@ -131,59 +109,11 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		log.Info("Applied resource", "kind", obj.GetKind(), "resource", obj.GetName())
 	}
 
-	for _, item := range currentInventory {
-		if keep[item.key()] {
-			continue
-		}
-		if !canPrune {
-			desiredInventory = append(desiredInventory, item)
-			continue
-		}
+	remaining, pruneErrs := r.prune(ctx, ns, currentInventory, keep, canPrune)
+	desiredInventory = append(desiredInventory, remaining...)
+	errs = append(errs, pruneErrs...)
 
-		u := &unstructured.Unstructured{}
-		u.SetAPIVersion(item.APIVersion)
-		u.SetKind(item.Kind)
-
-		if err := r.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: item.Name}, u); err != nil {
-			// NotFound: the object is gone. NoMatch: its kind no longer exists
-			// (e.g. a typo or a removed CRD), so no such object can exist.
-			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-				continue
-			}
-			log.Error(err, "Failed to get resource", "kind", item.Kind, "resource", item.Name)
-			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "PruneFailed", "Delete",
-				"Failed to get %s/%s for pruning: %v", item.Kind, item.Name, err)
-			errs = append(errs, err)
-			desiredInventory = append(desiredInventory, item)
-			continue
-		}
-
-		if u.GetLabels()[managedByLabel] != FieldOwner {
-			continue
-		}
-
-		if err := r.Delete(ctx, u); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			log.Error(err, "Failed to delete resource", "kind", item.Kind, "resource", item.Name)
-			r.Recorder.Eventf(&ns, nil, corev1.EventTypeWarning, "PruneFailed", "Delete",
-				"Failed to delete %s/%s: %v", item.Kind, item.Name, err)
-			errs = append(errs, err)
-			desiredInventory = append(desiredInventory, item)
-			continue
-		}
-		log.Info("Deleted resource", "kind", item.Kind, "resource", item.Name)
-		r.Recorder.Eventf(&ns, nil, corev1.EventTypeNormal, "Pruned", "Delete",
-			"Deleted %s/%s, no longer in NamespaceClass", item.Kind, item.Name)
-	}
-
-	patched := ns.DeepCopy()
-	if err := writeInventory(patched, desiredInventory); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if err := r.Patch(ctx, patched, client.MergeFrom(&ns)); err != nil {
+	if err := r.saveInventory(ctx, ns, desiredInventory); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -191,6 +121,32 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, errors.Join(errs...)
 	}
 	return ctrl.Result{}, nil
+}
+
+// namespaceClassTemplates returns the templates of the Namespace's class: none when the
+// Namespace has no class label or the class doesn't exist. An error means the
+// class couldn't be read, so nothing must be deleted.
+func (r *NamespaceReconciler) namespaceClassTemplates(ctx context.Context, ns *corev1.Namespace) ([]namespaceclassv1alpha1.ResourceTemplate, error) {
+	log := logf.FromContext(ctx)
+	var templates []namespaceclassv1alpha1.ResourceTemplate
+	className, ok := ns.Labels[namespaceclassv1alpha1.NamespaceClassLabel]
+	if !ok {
+		log.V(1).Info("Namespace has no class label")
+	} else {
+		var nsc namespaceclassv1alpha1.NamespaceClass
+		if err := r.Get(ctx, client.ObjectKey{Name: className}, &nsc); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return nil, err
+			}
+			log.Info("NamespaceClass not found", "class", className)
+			r.Recorder.Eventf(ns, nil, corev1.EventTypeWarning, "ClassNotFound", "Reconcile",
+				"NamespaceClass %q not found, removing managed resources", className)
+		} else {
+			log.Info("Found NamespaceClass", "class", className, "resources", len(nsc.Spec.Resources))
+			templates = nsc.Spec.Resources
+		}
+	}
+	return templates, nil
 }
 
 // namespacesForClass maps a NamespaceClass to reconcile requests for every
@@ -211,6 +167,91 @@ func (r *NamespaceReconciler) namespacesForClass(ctx context.Context, obj client
 		})
 	}
 	return requests
+}
+
+// buildObject turns one template into the object to apply in the Namespace:
+// it sets the namespace and adds the managed-by label.
+func buildObject(ns *corev1.Namespace, item namespaceclassv1alpha1.ResourceTemplate) (*unstructured.Unstructured, error) {
+	obj := &unstructured.Unstructured{}
+	if err := obj.UnmarshalJSON(item.Template.Raw); err != nil {
+		return nil, err
+	}
+
+	obj.SetNamespace(ns.Name)
+	labels := obj.GetLabels()
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+	labels[managedByLabel] = FieldOwner
+	obj.SetLabels(labels)
+	return obj, nil
+}
+
+// prune deletes the objects in previous that are no longer desired (not in keep)
+// and still carry the managed-by label. It returns the entries that must stay in
+// the inventory (deletions that failed, or everything when canPrune is false).
+func (r *NamespaceReconciler) prune(ctx context.Context, ns *corev1.Namespace,
+	currentInventory []inventoryEntry, keep map[string]bool, canPrune bool) ([]inventoryEntry, []error) {
+	log := logf.FromContext(ctx)
+	var remaining []inventoryEntry
+	var errs []error
+	for _, item := range currentInventory {
+		if keep[item.key()] {
+			continue
+		}
+		if !canPrune {
+			remaining = append(remaining, item)
+			continue
+		}
+
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion(item.APIVersion)
+		u.SetKind(item.Kind)
+
+		if err := r.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: item.Name}, u); err != nil {
+			// NotFound: the object is gone. NoMatch: its kind no longer exists
+			// (e.g. a typo or a removed CRD), so no such object can exist.
+			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+				continue
+			}
+			log.Error(err, "Failed to get resource", "kind", item.Kind, "resource", item.Name)
+			r.Recorder.Eventf(ns, nil, corev1.EventTypeWarning, "PruneFailed", "Delete",
+				"Failed to get %s/%s for pruning: %v", item.Kind, item.Name, err)
+			errs = append(errs, err)
+			remaining = append(remaining, item)
+			continue
+		}
+
+		if u.GetLabels()[managedByLabel] != FieldOwner {
+			continue
+		}
+
+		if err := r.Delete(ctx, u); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			log.Error(err, "Failed to delete resource", "kind", item.Kind, "resource", item.Name)
+			r.Recorder.Eventf(ns, nil, corev1.EventTypeWarning, "PruneFailed", "Delete",
+				"Failed to delete %s/%s: %v", item.Kind, item.Name, err)
+			errs = append(errs, err)
+			remaining = append(remaining, item)
+			continue
+		}
+		log.Info("Deleted resource", "kind", item.Kind, "resource", item.Name)
+		r.Recorder.Eventf(ns, nil, corev1.EventTypeNormal, "Pruned", "Delete",
+			"Deleted %s/%s, no longer in NamespaceClass", item.Kind, item.Name)
+	}
+	return remaining, errs
+}
+
+// saveInventory records entries on the Namespace with a merge patch. Nothing is
+// sent when the inventory didn't change.
+func (r *NamespaceReconciler) saveInventory(ctx context.Context, ns *corev1.Namespace, entries []inventoryEntry) error {
+	patched := ns.DeepCopy()
+	if err := writeInventory(patched, entries); err != nil {
+		return err
+	}
+	return r.Patch(ctx, patched, client.MergeFrom(ns))
 }
 
 // SetupWithManager sets up the controller with the Manager.

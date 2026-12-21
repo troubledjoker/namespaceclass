@@ -51,6 +51,8 @@ const (
 	fieldKind       = "kind"
 	fieldMetadata   = "metadata"
 	fieldName       = "name"
+
+	kindServiceAccount = "ServiceAccount"
 )
 
 // template turns a map into a NamespaceClass resource template.
@@ -63,7 +65,7 @@ func template(obj map[string]any) namespaceclassv1alpha1.ResourceTemplate {
 func serviceAccountTemplate(name string) namespaceclassv1alpha1.ResourceTemplate {
 	return template(map[string]any{
 		fieldAPIVersion: "v1",
-		fieldKind:       "ServiceAccount",
+		fieldKind:       kindServiceAccount,
 		fieldMetadata:   map[string]any{fieldName: name},
 	})
 }
@@ -364,5 +366,40 @@ var _ = Describe("Namespace Controller", func() {
 		setClassLabel(ns, valid)
 
 		Eventually(inventoryKeys(ns)).Should(ConsistOf(saKey + "ci-bot"))
+	})
+
+	It("forgets a removed resource that was already deleted by hand", func() {
+		class := uniqueName("class")
+		createClass(class, serviceAccountTemplate("ci-bot"), serviceAccountTemplate("old-bot"))
+		ns := createNamespace(class)
+		Eventually(inventoryKeys(ns)).Should(HaveLen(2))
+
+		By("someone deleting old-bot by hand")
+		sa, err := serviceAccount(ns, "old-bot")()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Delete(ctx, sa)).To(Succeed())
+
+		By("the admin removing old-bot from the class")
+		updateClass(class, serviceAccountTemplate("ci-bot"))
+
+		Eventually(inventoryKeys(ns)).Should(ConsistOf(saKey + "ci-bot"))
+	})
+
+	It("repairs a corrupt inventory annotation without pruning", func() {
+		class := uniqueName("class")
+		createClass(class, serviceAccountTemplate("ci-bot"))
+		ns := createNamespace(class)
+		Eventually(inventoryKeys(ns)).Should(HaveLen(1))
+
+		By("someone writing garbage into the inventory annotation")
+		obj := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: ns}, obj)).To(Succeed())
+		before := obj.DeepCopy()
+		obj.Annotations[inventoryAnnotation] = "not json"
+		Expect(k8sClient.Patch(ctx, obj, client.MergeFrom(before))).To(Succeed())
+
+		By("the controller rewriting it from the class, keeping the resources")
+		Eventually(inventoryKeys(ns)).Should(ConsistOf(saKey + "ci-bot"))
+		Expect(saGone(ns, "ci-bot")()).To(BeFalse())
 	})
 })
